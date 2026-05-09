@@ -3745,10 +3745,6 @@ def test_tool_invoke_returns_list_of_mixin() -> None:
     assert all(isinstance(m, ToolMessage) for m in result)
 
 
-# ---------------------------------------------------------------------------
-# ToolMultimodalContent
-# ---------------------------------------------------------------------------
-
 
 class TestInferMultimodalContentType:
     def test_image_mime_types(self) -> None:
