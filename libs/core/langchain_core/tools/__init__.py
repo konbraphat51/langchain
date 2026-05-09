@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         InjectedToolCallId,
         SchemaAnnotationError,
         ToolException,
+        ToolMultimodalContent,
         _get_runnable_config_param,
         create_schema_from_function,
     )
@@ -51,6 +52,7 @@ __all__ = (
     "StructuredTool",
     "Tool",
     "ToolException",
+    "ToolMultimodalContent",
     "ToolsRenderer",
     "_get_runnable_config_param",
     "convert_runnable_to_tool",
@@ -70,6 +72,7 @@ _dynamic_imports = {
     "InjectedToolCallId": "base",
     "SchemaAnnotationError": "base",
     "ToolException": "base",
+    "ToolMultimodalContent": "base",
     "_get_runnable_config_param": "base",
     "create_schema_from_function": "base",
     "convert_runnable_to_tool": "convert",

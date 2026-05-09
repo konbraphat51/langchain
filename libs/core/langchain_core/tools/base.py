@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import functools
 import inspect
 import json
@@ -84,6 +85,119 @@ TOOL_MESSAGE_BLOCK_TYPES = (
 )
 
 _logger = logging.getLogger(__name__)
+
+
+def _infer_multimodal_content_type(
+    mime_type: str,
+) -> Literal["image", "audio", "video", "file"]:
+    """Infer a content-block type from a MIME type string.
+
+    Args:
+        mime_type: MIME type string (e.g., ``"image/png"``).
+
+    Returns:
+        ``"image"`` for ``image/*``, ``"audio"`` for ``audio/*``,
+        ``"video"`` for ``video/*``, and ``"file"`` for everything else.
+    """
+    if mime_type.startswith("image/"):
+        return "image"
+    if mime_type.startswith("audio/"):
+        return "audio"
+    if mime_type.startswith("video/"):
+        return "video"
+    return "file"
+
+
+class ToolMultimodalContent:
+    """Multimodal binary content returned from a ``@tool`` function.
+
+    When a ``@tool``-decorated function returns a ``ToolMultimodalContent``
+    instance, the framework automatically converts it to the appropriate
+    content block inside the resulting ``ToolMessage``.  This lets you
+    return images, audio, video, or other binary files from a tool without
+    building a custom ``ToolNode`` or ``LangGraph`` pipeline.
+
+    Example:
+        .. code-block:: python
+
+            import httpx
+            from langchain_core.tools import tool
+            from langchain_core.tools.base import ToolMultimodalContent
+
+
+            @tool
+            def fetch_image(url: str) -> ToolMultimodalContent:
+                \"\"\"Fetch an image from the web.\"\"\"
+                data = httpx.get(url).content
+                return ToolMultimodalContent(data=data, mime_type="image/png")
+
+        The tool will produce a ``ToolMessage`` whose ``content`` is a list
+        with a single image block:
+
+        .. code-block:: python
+
+            [
+                {
+                    "type": "image",
+                    "base64": "<base64-encoded data>",
+                    "mime_type": "image/png",
+                }
+            ]
+
+    Multiple ``ToolMultimodalContent`` items can be returned as a list:
+
+        .. code-block:: python
+
+            @tool
+            def fetch_images(urls: list[str]) -> list[ToolMultimodalContent]:
+                \"\"\"Fetch multiple images.\"\"\"
+                return [
+                    ToolMultimodalContent(
+                        data=httpx.get(url).content, mime_type="image/png"
+                    )
+                    for url in urls
+                ]
+    """
+
+    def __init__(
+        self,
+        data: bytes,
+        mime_type: str,
+        *,
+        content_type: Literal["image", "audio", "video", "file"] | None = None,
+    ) -> None:
+        """Initialize a ``ToolMultimodalContent``.
+
+        Args:
+            data: Raw binary payload.
+            mime_type: MIME type of the data (e.g., ``"image/png"``).
+            content_type: Explicit content-block type for the ``ToolMessage``.
+
+                If omitted, the type is inferred from ``mime_type``:
+                ``"image"`` for ``image/*``, ``"audio"`` for ``audio/*``,
+                ``"video"`` for ``video/*``, and ``"file"`` for everything
+                else.
+        """
+        self.data = data
+        self.mime_type = mime_type
+        self.content_type: Literal["image", "audio", "video", "file"] = (
+            content_type
+            if content_type is not None
+            else _infer_multimodal_content_type(mime_type)
+        )
+
+    def to_content_block(self) -> dict[str, Any]:
+        """Convert to a content-block dict for use in a ``ToolMessage``.
+
+        Returns:
+            A dict with ``type``, ``base64``, and ``mime_type`` fields
+            suitable for inclusion in ``ToolMessage.content``.
+        """
+        return {
+            "type": self.content_type,
+            "base64": base64.b64encode(self.data).decode("utf-8"),
+            "mime_type": self.mime_type,
+        }
 
 
 class SchemaAnnotationError(TypeError):
@@ -1276,6 +1390,15 @@ def _format_output(
         return content
     if isinstance(content, ToolOutputMixin) or tool_call_id is None:
         return content
+    if isinstance(content, ToolMultimodalContent):
+        content = [content.to_content_block()]
+    elif isinstance(content, list) and any(
+        isinstance(item, ToolMultimodalContent) for item in content
+    ):
+        content = [
+            item.to_content_block() if isinstance(item, ToolMultimodalContent) else item
+            for item in content
+        ]
     if not _is_message_content_type(content):
         content = _stringify(content)
     return ToolMessage(
