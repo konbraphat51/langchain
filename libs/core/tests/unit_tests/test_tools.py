@@ -57,8 +57,10 @@ from langchain_core.tools.base import (
     InjectedToolArg,
     InjectedToolCallId,
     SchemaAnnotationError,
+    ToolMultimodalContent,
     _DirectlyInjectedToolArg,
     _format_output,
+    _infer_multimodal_content_type,
     _is_message_content_block,
     _is_message_content_type,
     get_all_basemodel_annotations,
@@ -3741,3 +3743,150 @@ def test_tool_invoke_returns_list_of_mixin() -> None:
     assert isinstance(result, list)
     assert len(result) == 3
     assert all(isinstance(m, ToolMessage) for m in result)
+
+
+# ---------------------------------------------------------------------------
+# ToolMultimodalContent
+# ---------------------------------------------------------------------------
+
+
+class TestInferMultimodalContentType:
+    def test_image_mime_types(self) -> None:
+        assert _infer_multimodal_content_type("image/png") == "image"
+        assert _infer_multimodal_content_type("image/jpeg") == "image"
+        assert _infer_multimodal_content_type("image/gif") == "image"
+
+    def test_audio_mime_types(self) -> None:
+        assert _infer_multimodal_content_type("audio/mpeg") == "audio"
+        assert _infer_multimodal_content_type("audio/wav") == "audio"
+
+    def test_video_mime_types(self) -> None:
+        assert _infer_multimodal_content_type("video/mp4") == "video"
+        assert _infer_multimodal_content_type("video/webm") == "video"
+
+    def test_other_mime_types_fallback_to_file(self) -> None:
+        assert _infer_multimodal_content_type("application/pdf") == "file"
+        assert _infer_multimodal_content_type("text/plain") == "file"
+        assert _infer_multimodal_content_type("application/octet-stream") == "file"
+
+
+class TestToolMultimodalContent:
+    def test_content_type_inferred_from_mime_type(self) -> None:
+        img = ToolMultimodalContent(data=b"png", mime_type="image/png")
+        assert img.content_type == "image"
+
+        audio = ToolMultimodalContent(data=b"mp3", mime_type="audio/mpeg")
+        assert audio.content_type == "audio"
+
+        pdf = ToolMultimodalContent(data=b"pdf", mime_type="application/pdf")
+        assert pdf.content_type == "file"
+
+    def test_explicit_content_type_overrides_inference(self) -> None:
+        obj = ToolMultimodalContent(
+            data=b"data", mime_type="image/png", content_type="file"
+        )
+        assert obj.content_type == "file"
+
+    def test_to_content_block_structure(self) -> None:
+        import base64
+
+        raw = b"\x89PNG\r\n"
+        obj = ToolMultimodalContent(data=raw, mime_type="image/png")
+        block = obj.to_content_block()
+
+        assert block["type"] == "image"
+        assert block["mime_type"] == "image/png"
+        assert block["base64"] == base64.b64encode(raw).decode("utf-8")
+
+    def test_to_content_block_type_in_tool_message_block_types(self) -> None:
+        obj = ToolMultimodalContent(data=b"data", mime_type="image/jpeg")
+        block = obj.to_content_block()
+        assert block["type"] in TOOL_MESSAGE_BLOCK_TYPES
+
+
+def test_format_output_single_tool_multimodal_content() -> None:
+    """A single ToolMultimodalContent is wrapped in a ToolMessage content list."""
+    import base64
+
+    raw = b"image-bytes"
+    obj = ToolMultimodalContent(data=raw, mime_type="image/png")
+    result = _format_output(obj, artifact=None, tool_call_id="abc", name="t", status="success")
+
+    assert isinstance(result, ToolMessage)
+    assert result.tool_call_id == "abc"
+    assert isinstance(result.content, list)
+    assert len(result.content) == 1
+    block = result.content[0]
+    assert isinstance(block, dict)
+    assert block["type"] == "image"
+    assert block["mime_type"] == "image/png"
+    assert block["base64"] == base64.b64encode(raw).decode("utf-8")
+
+
+def test_format_output_list_of_tool_multimodal_content() -> None:
+    """A list of ToolMultimodalContent items is converted to content blocks."""
+    import base64
+
+    items = [
+        ToolMultimodalContent(data=b"img1", mime_type="image/png"),
+        ToolMultimodalContent(data=b"img2", mime_type="image/jpeg"),
+    ]
+    result = _format_output(items, artifact=None, tool_call_id="xyz", name="t", status="success")
+
+    assert isinstance(result, ToolMessage)
+    assert isinstance(result.content, list)
+    assert len(result.content) == 2
+    block0 = result.content[0]
+    block1 = result.content[1]
+    assert isinstance(block0, dict)
+    assert isinstance(block1, dict)
+    assert block0["type"] == "image"
+    assert block1["base64"] == base64.b64encode(b"img2").decode("utf-8")
+
+
+def test_format_output_mixed_list_with_tool_multimodal_content() -> None:
+    """A list mixing strings/dicts and ToolMultimodalContent converts correctly."""
+    import base64
+
+    raw = b"pdf-data"
+    items: list = [
+        {"type": "text", "text": "Here is the document:"},
+        ToolMultimodalContent(data=raw, mime_type="application/pdf"),
+    ]
+    result = _format_output(items, artifact=None, tool_call_id="id1", name="t", status="success")
+
+    assert isinstance(result, ToolMessage)
+    assert isinstance(result.content, list)
+    assert len(result.content) == 2
+    block0 = result.content[0]
+    block1 = result.content[1]
+    assert isinstance(block0, dict)
+    assert isinstance(block1, dict)
+    assert block0 == {"type": "text", "text": "Here is the document:"}
+    assert block1["type"] == "file"
+    assert block1["base64"] == base64.b64encode(raw).decode("utf-8")
+
+
+def test_tool_returning_multimodal_content_end_to_end() -> None:
+    """End-to-end: @tool function returning ToolMultimodalContent via invoke."""
+    import base64
+
+    raw = b"fake-image-data"
+
+    @tool
+    def image_fetcher() -> ToolMultimodalContent:
+        """Fetch an image."""
+        return ToolMultimodalContent(data=raw, mime_type="image/png")
+
+    result = image_fetcher.invoke(
+        {"type": "tool_call", "args": {}, "name": "image_fetcher", "id": "call-1"}
+    )
+
+    assert isinstance(result, ToolMessage)
+    assert result.tool_call_id == "call-1"
+    assert isinstance(result.content, list)
+    block = result.content[0]
+    assert isinstance(block, dict)
+    assert block["type"] == "image"
+    assert block["mime_type"] == "image/png"
+    assert block["base64"] == base64.b64encode(raw).decode("utf-8")
